@@ -1,0 +1,52 @@
+name: Reusable CI Check (Node & Python)
+
+on:
+  workflow_call:
+    inputs:
+      project-type:
+        required: true
+        type: string # nhập 'node' hoặc 'python'
+      node-version:
+        required: false
+        type: string
+        default: '20'
+      python-version:
+        required: false
+        type: string
+        default: '3.11'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Dành cho dự án Node.js / Web (React, Next.js, Express...)
+      - name: Setup Node.js
+        if: inputs.project-type == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'npm'
+
+      - name: Install & Build Node
+        if: inputs.project-type == 'node'
+        run: |
+          npm ci || npm install
+          npm run build --if-present
+          npm test --if-present
+
+      # Dành cho dự án Python / AI
+      - name: Setup Python
+        if: inputs.project-type == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install & Lint Python
+        if: inputs.project-type == 'python'
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install flake8
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
