@@ -1,4 +1,4 @@
-name: Reusable Auto Merge to Main
+name: Reusable AI Auto Merge to Main
 
 on:
   workflow_call:
@@ -7,6 +7,9 @@ on:
         required: false
         type: string
         default: main
+    secrets:
+      GEMINI_API_KEY:
+        required: true
 
 permissions:
   contents: write
@@ -27,11 +30,47 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Merge into target branch
+      - name: Generate AI Merge Message & Merge
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TARGET: ${{ inputs.target-branch }}
+          CURRENT_BRANCH: ${{ github.ref_name }}
         run: |
-          TARGET="${{ inputs.target-branch }}"
-          CURRENT_BRANCH="${GITHUB_REF_NAME}"
           git fetch origin "$TARGET"
+          
+          # Lấy tối đa 6000 ký tự đầu tiên của phần code thay đổi
+          DIFF_CONTENT=$(git diff "origin/${TARGET}..origin/${CURRENT_BRANCH}" | head -c 6000)
+
+          # Gọi Gemini API tóm tắt thay đổi bằng tiếng Việt
+          AI_MSG=$(python3 -c '
+          import os, json, urllib.request
+
+          api_key = os.environ["GEMINI_API_KEY"]
+          diff = os.environ.get("DIFF_CONTENT", "").strip()
+          branch = os.environ["CURRENT_BRANCH"]
+
+          if not diff:
+              print(f"chore: auto-merge {branch}")
+              exit(0)
+
+          prompt = f"""Đọc đoạn git diff sau và viết 1 commit/merge message ngắn gọn bằng tiếng Việt theo chuẩn Conventional Commits (bắt đầu bằng feat:, fix:, refactor:, hoặc chore:). Dòng đầu dưới 70 ký tự, sau đó gạch đầu dòng tóm tắt 2-3 ý chính. Không dùng markdown code block.
+
+          Git diff:
+          {diff}"""
+
+          url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+          payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+          req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+
+          try:
+              with urllib.request.urlopen(req, timeout=20) as res:
+                  data = json.loads(res.read().decode("utf-8"))
+                  text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                  print(text)
+          except Exception as e:
+              print(f"chore: auto-merge {branch}")
+          ')
+
           git checkout -B "$TARGET" "origin/$TARGET"
-          git merge --no-ff "origin/${CURRENT_BRANCH}" -m "chore: auto-merge ${CURRENT_BRANCH} into ${TARGET}"
+          git merge --no-ff "origin/${CURRENT_BRANCH}" -m "$AI_MSG"
           git push origin "$TARGET"
