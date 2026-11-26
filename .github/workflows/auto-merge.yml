@@ -1,4 +1,4 @@
-name: Reusable AI Auto Merge to Main
+name: Reusable All-in-One Auto Merge
 
 on:
   workflow_call:
@@ -7,16 +7,40 @@ on:
         required: false
         type: string
         default: main
+      delete-branch:
+        required: false
+        type: boolean
+        default: true
     secrets:
       GEMINI_API_KEY:
         required: true
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
 
 permissions:
   contents: write
   pull-requests: write
 
 jobs:
-  auto-merge:
+  # BƯỚC 1: Quét bảo mật chống lộ API Key / Mật khẩu
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for leaked secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # BƯỚC 2: AI tóm tắt thay đổi + Merge vào main + Xóa nhánh cũ + Báo Telegram
+  ai-merge-and-cleanup:
+    needs: security-scan # Chỉ chạy nếu Bước 1 không phát hiện lộ mật khẩu
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -30,18 +54,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Generate AI Merge Message & Merge
+      - name: Generate AI Message & Merge
+        id: merge_step
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TARGET: ${{ inputs.target-branch }}
           CURRENT_BRANCH: ${{ github.ref_name }}
         run: |
           git fetch origin "$TARGET"
-          
-          # Lấy tối đa 6000 ký tự đầu tiên của phần code thay đổi
           DIFF_CONTENT=$(git diff "origin/${TARGET}..origin/${CURRENT_BRANCH}" | head -c 6000)
 
-          # Gọi Gemini API tóm tắt thay đổi bằng tiếng Việt
           AI_MSG=$(python3 -c '
           import os, json, urllib.request
 
@@ -67,10 +89,40 @@ jobs:
                   data = json.loads(res.read().decode("utf-8"))
                   text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
                   print(text)
-          except Exception as e:
+          except Exception:
               print(f"chore: auto-merge {branch}")
           ')
+
+          # Lưu message ra biến môi trường để dùng cho bước gửi thông báo
+          {
+            echo 'AI_SUMMARY<<EOF'
+            echo "$AI_MSG"
+            echo 'EOF'
+          } >> "$GITHUB_ENV"
 
           git checkout -B "$TARGET" "origin/$TARGET"
           git merge --no-ff "origin/${CURRENT_BRANCH}" -m "$AI_MSG"
           git push origin "$TARGET"
+
+      - name: Delete merged branch
+        if: ${{ inputs.delete-branch && github.ref_name != 'main' && github.ref_name != 'master' && github.ref_name != 'dev' }}
+        run: |
+          git push origin --delete "${{ github.ref_name }}"
+
+      - name: Send Telegram Notification
+        if: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          TEXT="✅ *Merge thành công vào ${{ inputs.target-branch }}*
+          📦 Repo: \`${{ github.repository }}\`
+          🌿 Nhánh: \`${{ github.ref_name }}\`
+
+          📝 *Tóm tắt thay đổi:*
+          ${AI_SUMMARY}"
+
+          curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            -d "chat_id=${CHAT_ID}" \
+            -d "parse_mode=Markdown" \
+            --data-urlencode "text=${TEXT}"
